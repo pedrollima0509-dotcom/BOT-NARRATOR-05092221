@@ -1,4 +1,5 @@
 import os
+import re
 import asyncio
 import discord
 from google import genai
@@ -7,6 +8,7 @@ from google.genai.errors import ClientError
 from discord.ext import commands
 from discord import app_commands
 from datetime import datetime, timezone
+from dataclasses import dataclass, field
 
 import history as hist
 
@@ -21,10 +23,10 @@ ACTION_CHANNELS = {
 }
 
 NARRATION_CHANNEL_ID = 1504215496201867325
+MULTIPART_TIMEOUT = 60  # seconds to wait for remaining parts
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
-# Free-tier models in priority order — lighter/cheaper models first to stay within free quota
 PREFERRED_MODELS = [
     "gemini-2.0-flash-lite",
     "gemini-2.5-flash-lite",
@@ -34,6 +36,38 @@ PREFERRED_MODELS = [
 ]
 
 
+# ─── Multi-part action tracking ──────────────────────────────────────────────
+
+@dataclass
+class PendingAction:
+    total_parts: int
+    parts: dict[int, str] = field(default_factory=dict)
+    warning_sent: bool = False
+    timer_task: asyncio.Task | None = None
+
+
+# key: (channel_id, user_id)
+pending_actions: dict[tuple[int, int], PendingAction] = {}
+
+_PART_PATTERN = re.compile(
+    r"(?:parte|part|p\.?)\s*(\d+)\s*[/\-de]+\s*(\d+)",
+    re.IGNORECASE,
+)
+
+
+def detect_part(text: str) -> tuple[int, int] | None:
+    """Return (part_number, total_parts) if the message looks like a multi-part action."""
+    m = _PART_PATTERN.search(text)
+    if m:
+        part_num = int(m.group(1))
+        total = int(m.group(2))
+        if 1 <= part_num <= total <= 20:
+            return part_num, total
+    return None
+
+
+# ─── Gemini helpers ───────────────────────────────────────────────────────────
+
 def get_best_model() -> str:
     try:
         available = [
@@ -41,7 +75,7 @@ def get_best_model() -> str:
             for m in client.models.list()
             if "generateContent" in (m.supported_actions or [])
         ]
-        print(f"📋 Modelos disponíveis: {available}")
+        print(f"📋 Modelos disponíveis: {[a.split('/')[-1] for a in available[:10]]}")
         for preferred in PREFERRED_MODELS:
             for name in available:
                 if preferred in name:
@@ -50,11 +84,10 @@ def get_best_model() -> str:
             return available[0]
     except Exception as e:
         print(f"⚠️  Erro ao listar modelos: {e}")
-    return "gemini-1.5-flash"
+    return "gemini-2.0-flash-lite"
 
 
 def generate_with_fallback(prompt: str) -> str:
-    """Try each model in PREFERRED_MODELS order; skip on quota (429) or not-found (404) errors."""
     errors = []
     for preferred in PREFERRED_MODELS:
         try:
@@ -62,61 +95,74 @@ def generate_with_fallback(prompt: str) -> str:
                 model=preferred,
                 contents=prompt,
                 config=types.GenerateContentConfig(
-                    temperature=0.85,
-                    max_output_tokens=4096,
+                    temperature=0.88,
+                    max_output_tokens=8192,
                 ),
             )
-            print(f"✅ Narração gerada com modelo: {preferred}")
+            print(f"✅ Narração gerada com: {preferred}")
             return response.text.strip()
         except ClientError as e:
             err_str = str(e)
             status = getattr(e, "status_code", None) or getattr(e, "code", None)
-            print(f"⚠️  Modelo {preferred} falhou ({status}): {err_str[:200]}")
+            print(f"⚠️  {preferred} falhou ({status}): {err_str[:150]}")
             if (
                 status in (429, 404)
                 or "RESOURCE_EXHAUSTED" in err_str
                 or "NOT_FOUND" in err_str
                 or "not found" in err_str.lower()
             ):
-                errors.append(f"{preferred}: {'cota esgotada' if status == 429 else 'não disponível'}")
+                errors.append(f"{preferred}: {'cota' if status == 429 else '404'}")
                 continue
             raise
         except Exception as e:
-            print(f"⚠️  Modelo {preferred} erro inesperado: {e}")
-            errors.append(f"{preferred}: {e}")
+            print(f"⚠️  {preferred} erro inesperado: {e}")
+            errors.append(str(e))
             continue
     raise RuntimeError("Todos os modelos falharam: " + " | ".join(errors))
 
 
+# ─── Prompt ───────────────────────────────────────────────────────────────────
+
 SYSTEM_PROMPT = """Você é o Narrador Oficial de um servidor de Roleplay geopolítico mundial.
-Seu papel é transformar as ações enviadas pelos jogadores em narrações jornalísticas detalhadas, realistas e imersivas.
+Seu papel é transformar as ações enviadas pelos jogadores em narrações jornalísticas extensas, detalhadas, realistas e imersivas.
 
 REGRAS OBRIGATÓRIAS:
 - Escreva sempre em português do Brasil
 - Seja totalmente neutro — nunca favoreça nenhum jogador ou país
-- Mantenha realismo político, econômico, diplomático e social
-- Adapte o tamanho da narração à complexidade da ação:
-  * Ações simples → narração curta e objetiva (2-3 parágrafos)
-  * Ações médias → narração detalhada (4-6 parágrafos)
-  * Ações grandes/complexas → narração longa e aprofundada (7+ parágrafos)
-- Escreva no estilo de um relatório internacional ou cobertura jornalística de eventos globais
-- Crie consequências plausíveis e equilibradas baseadas na ação
-- Evite exageros irreais ou resultados "perfeitos"
-- Mantenha consistência com a lógica de mundo real
+- Mantenha realismo político, econômico, diplomático e social rigoroso
+- TAMANHO MÍNIMO DA NARRAÇÃO:
+  * Ações simples → mínimo 4 parágrafos densos
+  * Ações médias → mínimo 6-8 parágrafos densos
+  * Ações grandes/complexas → mínimo 10+ parágrafos densos e altamente detalhados
+- Escreva no estilo de um relatório de agência internacional (Reuters, AP, Le Monde)
+- Use SEMPRE dados quantitativos reais: percentuais, valores monetários (em USD/moeda local), prazos, distâncias, quantidades de tropas/recursos, taxas, índices
+  * Ex: "investimento estimado em US$ 4,2 bilhões", "crescimento de 3,7% no PIB", "contingente de 12.000 soldados"
+- Crie consequências plausíveis, equilibradas e com profundidade geopolítica
+- Cite efeitos em países vizinhos, blocos regionais ou potências globais quando relevante
+- Evite exageros irreais — tudo deve ser possível no mundo real
+- Mantenha consistência com a lógica econômica e política real
 
-FORMATO OBRIGATÓRIO DA RESPOSTA (use exatamente estes cabeçalhos):
+FORMATO OBRIGATÓRIO DA RESPOSTA (use EXATAMENTE estes cabeçalhos, sem alterar):
 
 📰 **Narração**
 
-[Texto imersivo, detalhado e realista descrevendo o evento como se estivesse acontecendo no mundo do RP]
+[Texto imersivo, longo e detalhado descrevendo o evento. Inclua contexto histórico, motivações políticas, reações diplomáticas, impacto na população civil, análise econômica e perspectivas futuras. Use dados numéricos reais ao longo do texto.]
 
-✅ **Pontos positivos**
+⚖️ **Efeitos**
 
-[Impactos positivos, benefícios econômicos, políticos ou sociais da ação]
+[Liste separadamente os efeitos positivos e negativos com valores quantitativos. Use o formato abaixo:]
 
-❌ **Pontos negativos**
+✅ Positivos:
+• +[X]% [indicador] — [breve explicação]
+• +[X]% [indicador] — [breve explicação]
+(mínimo 3 efeitos positivos)
 
-[Riscos, consequências negativas, instabilidade ou problemas gerados pela ação]"""
+❌ Negativos:
+• -[X]% [indicador] — [breve explicação]  
+• -[X]% [indicador] — [breve explicação]
+(mínimo 3 efeitos negativos)
+
+Exemplos de indicadores: aprovação popular, mão de obra, PIB, inflação, receita fiscal, exportações, tensão diplomática, índice de segurança, investimento estrangeiro, custos militares, apoio político interno, dívida pública, reservas cambiais, etc."""
 
 
 def build_prompt(player_name: str, channel_name: str, action: str) -> str:
@@ -125,31 +171,37 @@ def build_prompt(player_name: str, channel_name: str, action: str) -> str:
         f"---\n\n"
         f"Jogador: {player_name}\n"
         f"Canal de ação: #{channel_name}\n"
-        f"Ação do jogador: {action}\n\n"
-        f"Narre este evento seguindo todas as regras e o formato obrigatório."
+        f"Ação do jogador:\n{action}\n\n"
+        f"Narre este evento seguindo TODAS as regras e o formato obrigatório. "
+        f"Seja extenso, rico em detalhes e dados numéricos."
     )
 
+
+# ─── Discord bot ──────────────────────────────────────────────────────────────
 
 intents = discord.Intents.default()
 intents.message_content = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
-model_name: str = "gemini-2.0-flash"
 
 
 @bot.event
 async def on_ready():
-    global model_name
-    model_name = get_best_model()
     await bot.tree.sync()
+    model = get_best_model()
     print(f"✅ Bot conectado como {bot.user} (ID: {bot.user.id})")
-    print(f"📡 Modelo Gemini selecionado: {model_name}")
+    print(f"📡 Modelo Gemini: {model}")
     print(f"👁️  Monitorando {len(ACTION_CHANNELS)} canais de ação")
     print(f"🗂️  Slash commands sincronizados")
 
 
+# ─── Slash: /historico ────────────────────────────────────────────────────────
+
 @bot.tree.command(name="historico", description="Exibe as últimas narrações do RP (filtre por jogador)")
-@app_commands.describe(jogador="Nome do jogador para filtrar (opcional)", quantidade="Número de narrações (1-10, padrão 5)")
+@app_commands.describe(
+    jogador="Nome do jogador para filtrar (opcional)",
+    quantidade="Número de narrações (1-10, padrão 5)",
+)
 async def historico(
     interaction: discord.Interaction,
     jogador: str = None,
@@ -172,7 +224,6 @@ async def historico(
         title += f" de **{jogador}**"
 
     chunks: list[str] = [f"## {title}\n"]
-
     for i, entry in enumerate(entries, 1):
         ts = entry.get("timestamp", "")
         try:
@@ -183,19 +234,18 @@ async def historico(
 
         player = entry.get("player_name", "Desconhecido")
         channel = entry.get("channel_name", "?")
-        action = entry.get("action", "")[:150]
+        action_preview = entry.get("action", "")[:150]
         narration_preview = entry.get("narration", "")[:400]
 
         block = (
             f"**{i}. {player}** — #{channel} — {date_str}\n"
-            f"> 📝 *{action}{'...' if len(entry.get('action','')) > 150 else ''}*\n"
+            f"> 📝 *{action_preview}{'...' if len(entry.get('action','')) > 150 else ''}*\n"
             f"{narration_preview}{'...' if len(entry.get('narration','')) > 400 else ''}\n"
             f"{'─' * 40}\n"
         )
         chunks.append(block)
 
     full = "\n".join(chunks)
-
     if len(full) <= 2000:
         await interaction.followup.send(full)
     else:
@@ -213,6 +263,100 @@ async def historico(
             if part.strip():
                 await interaction.followup.send(part)
 
+
+# ─── Narration sender ─────────────────────────────────────────────────────────
+
+async def send_narration(
+    author: discord.Member | discord.User,
+    channel: discord.TextChannel,
+    narration_channel: discord.TextChannel,
+    action: str,
+):
+    try:
+        prompt = build_prompt(
+            player_name=str(author.display_name),
+            channel_name=channel.name,
+            action=action,
+        )
+
+        loop = asyncio.get_event_loop()
+        narration_text = await loop.run_in_executor(None, generate_with_fallback, prompt)
+
+        hist.save_narration(
+            player_name=str(author.display_name),
+            player_id=author.id,
+            channel_name=channel.name,
+            channel_id=channel.id,
+            action=action,
+            narration=narration_text,
+        )
+
+        header = (
+            f"**📍 Ação de {author.mention}**\n"
+            f"> {action[:350]}{'...' if len(action) > 350 else ''}\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        )
+
+        await _send_chunked(narration_channel, header, narration_text)
+
+    except Exception as e:
+        print(f"❌ Erro ao gerar narração: {e}")
+        await narration_channel.send(
+            f"⚠️ {author.mention} Erro ao narrar sua ação. Tente novamente em instantes."
+        )
+
+
+async def _send_chunked(channel: discord.TextChannel, header: str, body: str):
+    full = header + body
+    if len(full) <= 2000:
+        await channel.send(full)
+        return
+
+    await channel.send(header)
+    out_chunks: list[str] = []
+    current = ""
+    for line in body.split("\n"):
+        if len(current) + len(line) + 1 > 1900:
+            out_chunks.append(current)
+            current = line
+        else:
+            current = (current + "\n" + line) if current else line
+    if current:
+        out_chunks.append(current)
+    for chunk in out_chunks:
+        if chunk.strip():
+            await channel.send(chunk)
+
+
+# ─── Multi-part timeout handler ───────────────────────────────────────────────
+
+async def _multipart_timeout(
+    key: tuple[int, int],
+    author: discord.Member | discord.User,
+    action_channel: discord.TextChannel,
+    narration_channel: discord.TextChannel,
+):
+    await asyncio.sleep(MULTIPART_TIMEOUT)
+    pending = pending_actions.pop(key, None)
+    if pending is None:
+        return
+
+    received = sorted(pending.parts.keys())
+    total = pending.total_parts
+    missing = [i for i in range(1, total + 1) if i not in pending.parts]
+
+    await action_channel.send(
+        f"⏰ {author.mention} Tempo esgotado! "
+        f"Recebi as partes **{received}** de {total}. "
+        f"{'Partes ausentes: ' + str(missing) + '. ' if missing else ''}"
+        f"Narrando com o que foi recebido..."
+    )
+
+    combined = "\n\n".join(pending.parts[i] for i in received)
+    await send_narration(author, action_channel, narration_channel, combined)
+
+
+# ─── on_message ───────────────────────────────────────────────────────────────
 
 @bot.event
 async def on_message(message: discord.Message):
@@ -232,60 +376,72 @@ async def on_message(message: discord.Message):
         print(f"⚠️  Canal de narração {NARRATION_CHANNEL_ID} não encontrado.")
         return
 
-    async with message.channel.typing():
-        try:
-            prompt = build_prompt(
-                player_name=str(message.author.display_name),
-                channel_name=message.channel.name,
+    key = (message.channel.id, message.author.id)
+    part_info = detect_part(action)
+
+    # ── Single action (no parts detected) ────────────────────────────────────
+    if part_info is None:
+        # If there's a pending multi-part from this user, cancel it and narrate combined
+        pending = pending_actions.pop(key, None)
+        if pending and pending.timer_task:
+            pending.timer_task.cancel()
+
+        await message.add_reaction("📰")
+        async with message.channel.typing():
+            await send_narration(
+                author=message.author,
+                channel=message.channel,
+                narration_channel=narration_channel,
                 action=action,
             )
+        await bot.process_commands(message)
+        return
 
-            loop = asyncio.get_event_loop()
-            narration_text = await loop.run_in_executor(
-                None, generate_with_fallback, prompt
-            )
+    # ── Multi-part action ─────────────────────────────────────────────────────
+    part_num, total = part_info
 
-            hist.save_narration(
-                player_name=str(message.author.display_name),
-                player_id=message.author.id,
-                channel_name=message.channel.name,
-                channel_id=message.channel.id,
-                action=action,
-                narration=narration_text,
-            )
+    if key not in pending_actions:
+        # First part received — create pending entry and warn
+        pending = PendingAction(total_parts=total)
+        pending_actions[key] = pending
 
-            header = (
-                f"**📍 Ação registrada por {message.author.mention}**\n"
-                f"> {action[:300]}{'...' if len(action) > 300 else ''}\n"
-                f"─────────────────────────────────\n"
-            )
+        warn = await message.channel.send(
+            f"📋 {message.author.mention} Ação em múltiplas partes detectada "
+            f"(**{total} partes**). Você tem **{MULTIPART_TIMEOUT} segundos** para "
+            f"enviar todas as partes. Envie-as em sequência neste canal."
+        )
+        pending.warning_sent = True
 
-            full_message = header + narration_text
+        pending.timer_task = asyncio.create_task(
+            _multipart_timeout(key, message.author, message.channel, narration_channel)
+        )
+    else:
+        pending = pending_actions[key]
+        # If total changed mid-sequence, update it
+        if total != pending.total_parts:
+            pending.total_parts = total
 
-            if len(full_message) <= 2000:
-                await narration_channel.send(full_message)
-            else:
-                await narration_channel.send(header)
-                out_chunks: list[str] = []
-                current = ""
-                for line in narration_text.split("\n"):
-                    if len(current) + len(line) + 1 > 1900:
-                        out_chunks.append(current)
-                        current = line
-                    else:
-                        current = current + "\n" + line if current else line
-                if current:
-                    out_chunks.append(current)
-                for out_chunk in out_chunks:
-                    if out_chunk.strip():
-                        await narration_channel.send(out_chunk)
+    pending.parts[part_num] = action
+    await message.add_reaction(f"{'1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣9️⃣🔟'.split()[part_num - 1] if part_num <= 10 else '✅'}")
 
-            await message.add_reaction("📰")
+    # Check if all parts received
+    if all(i in pending.parts for i in range(1, pending.total_parts + 1)):
+        if pending.timer_task:
+            pending.timer_task.cancel()
+        pending_actions.pop(key, None)
 
-        except Exception as e:
-            print(f"❌ Erro ao gerar narração: {e}")
-            await narration_channel.send(
-                f"⚠️ Erro ao narrar a ação de {message.author.mention}. Tente novamente em instantes."
+        combined = "\n\n".join(pending.parts[i] for i in range(1, total + 1))
+
+        await message.channel.send(
+            f"✅ {message.author.mention} Todas as **{total} partes** recebidas! Narrando..."
+        )
+
+        async with message.channel.typing():
+            await send_narration(
+                author=message.author,
+                channel=message.channel,
+                narration_channel=narration_channel,
+                action=combined,
             )
 
     await bot.process_commands(message)
