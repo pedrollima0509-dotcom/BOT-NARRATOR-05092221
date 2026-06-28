@@ -1,7 +1,9 @@
 import os
+import asyncio
 import discord
 from google import genai
 from google.genai import types
+from google.genai.errors import ClientError
 from discord.ext import commands
 from discord import app_commands
 from datetime import datetime, timezone
@@ -22,11 +24,13 @@ NARRATION_CHANNEL_ID = 1504215496201867325
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
+# Free-tier models in priority order — lighter/cheaper models first to stay within free quota
 PREFERRED_MODELS = [
+    "gemini-2.0-flash-lite",
+    "gemini-2.5-flash-lite",
     "gemini-2.0-flash",
-    "gemini-1.5-pro",
-    "gemini-1.5-flash",
-    "gemini-pro",
+    "gemini-2.5-flash",
+    "gemini-flash-latest",
 ]
 
 
@@ -37,6 +41,7 @@ def get_best_model() -> str:
             for m in client.models.list()
             if "generateContent" in (m.supported_actions or [])
         ]
+        print(f"📋 Modelos disponíveis: {available}")
         for preferred in PREFERRED_MODELS:
             for name in available:
                 if preferred in name:
@@ -45,7 +50,42 @@ def get_best_model() -> str:
             return available[0]
     except Exception as e:
         print(f"⚠️  Erro ao listar modelos: {e}")
-    return "gemini-2.0-flash"
+    return "gemini-1.5-flash"
+
+
+def generate_with_fallback(prompt: str) -> str:
+    """Try each model in PREFERRED_MODELS order; skip on quota (429) or not-found (404) errors."""
+    errors = []
+    for preferred in PREFERRED_MODELS:
+        try:
+            response = client.models.generate_content(
+                model=preferred,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=0.85,
+                    max_output_tokens=4096,
+                ),
+            )
+            print(f"✅ Narração gerada com modelo: {preferred}")
+            return response.text.strip()
+        except ClientError as e:
+            err_str = str(e)
+            status = getattr(e, "status_code", None) or getattr(e, "code", None)
+            print(f"⚠️  Modelo {preferred} falhou ({status}): {err_str[:200]}")
+            if (
+                status in (429, 404)
+                or "RESOURCE_EXHAUSTED" in err_str
+                or "NOT_FOUND" in err_str
+                or "not found" in err_str.lower()
+            ):
+                errors.append(f"{preferred}: {'cota esgotada' if status == 429 else 'não disponível'}")
+                continue
+            raise
+        except Exception as e:
+            print(f"⚠️  Modelo {preferred} erro inesperado: {e}")
+            errors.append(f"{preferred}: {e}")
+            continue
+    raise RuntimeError("Todos os modelos falharam: " + " | ".join(errors))
 
 
 SYSTEM_PROMPT = """Você é o Narrador Oficial de um servidor de Roleplay geopolítico mundial.
@@ -200,16 +240,10 @@ async def on_message(message: discord.Message):
                 action=action,
             )
 
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    temperature=0.85,
-                    max_output_tokens=4096,
-                ),
+            loop = asyncio.get_event_loop()
+            narration_text = await loop.run_in_executor(
+                None, generate_with_fallback, prompt
             )
-
-            narration_text = response.text.strip()
 
             hist.save_narration(
                 player_name=str(message.author.display_name),
