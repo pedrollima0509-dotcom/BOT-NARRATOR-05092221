@@ -3,6 +3,10 @@ import discord
 from google import genai
 from google.genai import types
 from discord.ext import commands
+from discord import app_commands
+from datetime import datetime, timezone
+
+import history as hist
 
 DISCORD_TOKEN = os.environ["DISCORD_BOT_TOKEN"]
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
@@ -24,6 +28,7 @@ PREFERRED_MODELS = [
     "gemini-1.5-flash",
     "gemini-pro",
 ]
+
 
 def get_best_model() -> str:
     try:
@@ -96,9 +101,77 @@ model_name: str = "gemini-2.0-flash"
 async def on_ready():
     global model_name
     model_name = get_best_model()
+    await bot.tree.sync()
     print(f"✅ Bot conectado como {bot.user} (ID: {bot.user.id})")
     print(f"📡 Modelo Gemini selecionado: {model_name}")
     print(f"👁️  Monitorando {len(ACTION_CHANNELS)} canais de ação")
+    print(f"🗂️  Slash commands sincronizados")
+
+
+@bot.tree.command(name="historico", description="Exibe as últimas narrações do RP (filtre por jogador)")
+@app_commands.describe(jogador="Nome do jogador para filtrar (opcional)", quantidade="Número de narrações (1-10, padrão 5)")
+async def historico(
+    interaction: discord.Interaction,
+    jogador: str = None,
+    quantidade: app_commands.Range[int, 1, 10] = 5,
+):
+    await interaction.response.defer(ephemeral=False)
+
+    entries = hist.get_history(player_name=jogador, limit=quantidade)
+
+    if not entries:
+        msg = (
+            f"Nenhuma narração encontrada para **{jogador}**." if jogador
+            else "Nenhuma narração registrada ainda."
+        )
+        await interaction.followup.send(msg)
+        return
+
+    title = f"📜 Últimas {len(entries)} narração(ões)"
+    if jogador:
+        title += f" de **{jogador}**"
+
+    chunks: list[str] = [f"## {title}\n"]
+
+    for i, entry in enumerate(entries, 1):
+        ts = entry.get("timestamp", "")
+        try:
+            dt = datetime.fromisoformat(ts)
+            date_str = f"<t:{int(dt.timestamp())}:R>"
+        except Exception:
+            date_str = ts[:10]
+
+        player = entry.get("player_name", "Desconhecido")
+        channel = entry.get("channel_name", "?")
+        action = entry.get("action", "")[:150]
+        narration_preview = entry.get("narration", "")[:400]
+
+        block = (
+            f"**{i}. {player}** — #{channel} — {date_str}\n"
+            f"> 📝 *{action}{'...' if len(entry.get('action','')) > 150 else ''}*\n"
+            f"{narration_preview}{'...' if len(entry.get('narration','')) > 400 else ''}\n"
+            f"{'─' * 40}\n"
+        )
+        chunks.append(block)
+
+    full = "\n".join(chunks)
+
+    if len(full) <= 2000:
+        await interaction.followup.send(full)
+    else:
+        parts: list[str] = []
+        current = ""
+        for chunk in chunks:
+            if len(current) + len(chunk) > 1900:
+                parts.append(current)
+                current = chunk
+            else:
+                current += chunk
+        if current:
+            parts.append(current)
+        for part in parts:
+            if part.strip():
+                await interaction.followup.send(part)
 
 
 @bot.event
@@ -138,6 +211,15 @@ async def on_message(message: discord.Message):
 
             narration_text = response.text.strip()
 
+            hist.save_narration(
+                player_name=str(message.author.display_name),
+                player_id=message.author.id,
+                channel_name=message.channel.name,
+                channel_id=message.channel.id,
+                action=action,
+                narration=narration_text,
+            )
+
             header = (
                 f"**📍 Ação registrada por {message.author.mention}**\n"
                 f"> {action[:300]}{'...' if len(action) > 300 else ''}\n"
@@ -150,19 +232,19 @@ async def on_message(message: discord.Message):
                 await narration_channel.send(full_message)
             else:
                 await narration_channel.send(header)
-                chunks: list[str] = []
+                out_chunks: list[str] = []
                 current = ""
                 for line in narration_text.split("\n"):
                     if len(current) + len(line) + 1 > 1900:
-                        chunks.append(current)
+                        out_chunks.append(current)
                         current = line
                     else:
                         current = current + "\n" + line if current else line
                 if current:
-                    chunks.append(current)
-                for chunk in chunks:
-                    if chunk.strip():
-                        await narration_channel.send(chunk)
+                    out_chunks.append(current)
+                for out_chunk in out_chunks:
+                    if out_chunk.strip():
+                        await narration_channel.send(out_chunk)
 
             await message.add_reaction("📰")
 
