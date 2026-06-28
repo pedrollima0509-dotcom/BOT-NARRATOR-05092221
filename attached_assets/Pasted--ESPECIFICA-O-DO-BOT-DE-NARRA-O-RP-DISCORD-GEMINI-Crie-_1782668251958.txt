@@ -1,0 +1,98 @@
+🤖 ESPECIFICAÇÃO DO BOT DE NARRAÇÃO RP (DISCORD + GEMINI)
+
+Crie um bot de Discord utilizando a biblioteca discord.py em Python.
+O objetivo do bot é atuar como um narrador automático de Roleplay (RP), transformando ações enviadas por jogadores em narrativas realistas, imersivas e coerentes com o mundo do jogo.
+
+O bot deve utilizar a API do Google Gemini (Google AI Studio) para gerar todas as narrações, utilizando sempre o modelo gratuito mais recente disponível na conta do usuário (ex: Gemini 1.5 Flash ou superior se disponível), sem fixar versões antigas.
+
+📌 FUNCIONAMENTO DO BOT
+
+O bot deve monitorar continuamente os seguintes canais de ações:
+
+1504513267840717012
+1504513079961059348
+1504513335981379674
+1519081613642829885
+
+Sempre que um jogador enviar uma mensagem em qualquer um desses canais, o bot deve:
+
+Capturar a mensagem enviada (ação do jogador)
+Enviar essa ação para a API do Google Gemini
+Pedir para a IA interpretar a ação dentro de um universo de RP realista
+Gerar uma narração detalhada, coerente e imersiva
+Retornar o resultado no canal de narração
+🧠 USO DA IA (GOOGLE GEMINI)
+
+O bot deve usar exclusivamente o modelo mais recente disponível no Google AI Studio (não fixar versões antigas manualmente).
+
+O prompt enviado ao Gemini deve instruir a IA a:
+
+Interpretar ações como eventos reais dentro de um mundo de RP
+Manter total realismo político, econômico e social
+Escrever em estilo narrativo e jornalístico
+Variar o tamanho da resposta conforme a complexidade da ação
+Criar consequências plausíveis baseadas na ação do jogador
+Evitar exageros irreais ou resultados “perfeitos”
+🌍 QUALIDADE DAS NARRAÇÕES
+
+O sistema deve ser projetado para gerar narrações altamente imersivas:
+
+Ações simples → narrações curtas e objetivas
+Ações médias → narrações detalhadas
+Ações grandes ou complexas → narrações longas, profundas e altamente detalhadas
+
+Quanto maior a ação do jogador, mais aprofundada deve ser a resposta da IA.
+
+O estilo deve sempre parecer um relatório internacional ou cobertura jornalística de eventos globais.
+
+📡 CANAL DE SAÍDA (NARRAÇÃO)
+
+Após gerar a resposta, o bot deve enviar o resultado no seguinte canal:
+
+1504215496201867325
+📄 FORMATO OBRIGATÓRIO DA RESPOSTA
+
+Toda resposta deve seguir exatamente este formato:
+
+📰 Narração
+
+Texto imersivo, detalhado e realista descrevendo o evento como se estivesse acontecendo no mundo do RP.
+
+✅ Pontos positivos
+
+Impactos positivos, benefícios econômicos, políticos ou sociais da ação.
+
+❌ Pontos negativos
+
+Riscos, consequências negativas, instabilidade ou problemas gerados pela ação.
+
+⚖️ REGRAS IMPORTANTES
+O bot deve ser totalmente neutro em todas as respostas
+Não pode favorecer nenhum jogador ou país
+Deve sempre priorizar lógica realista de mundo (economia, política, diplomacia)
+Deve ignorar mensagens fora dos canais listados
+Deve manter consistência com eventos anteriores do mundo RP
+Deve gerar consequências plausíveis e equilibradas
+🌐 SISTEMA 24/7 (OBRIGATÓRIO)
+
+O bot deve ser configurado para funcionar continuamente sem desligar.
+
+Para isso, é obrigatório implementar:
+
+🔧 Sistema de manutenção ativa:
+Servidor leve usando Flask
+Uma rota HTTP simples (/) para manter o bot ativo
+Uso de serviço externo como UptimeRobot
+🔁 Funcionamento:
+O Flask mantém o bot “vivo” no Replit
+O UptimeRobot envia requisições automáticas a cada 5 minutos
+Isso impede que o Replit suspenda o processo
+🚀 RESULTADO FINAL ESPERADO
+
+O bot deve:
+
+Funcionar 24/7 sem interrupções
+Transformar ações em narrações realistas e imersivas
+Simular eventos globais com lógica política e econômica
+Adaptar o tamanho da narração conforme a complexidade da ação
+Criar um sistema dinâmico e vivo de Roleplay mundial
