@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import asyncio
 import discord
 from discord.ext import commands
@@ -10,6 +11,7 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field
 
 import history
+import world_state as ws
 
 # ── Config ─────────────────────────────────────────────────────────────────────
 
@@ -25,21 +27,13 @@ ACTION_CHANNELS: set[int] = {
 
 NARRATION_CHANNEL_ID = 1504215496201867325
 MULTIPART_WAIT       = 60
+USER_COOLDOWN_S      = 25   # seconds between actions from the same user
 
-# Channels the bot can read for /summary and /historic
 READABLE_CHANNELS: set[int] = {
-    1503444580723589170,
-    1503800310009827389,
-    1503800597952987236,
-    1504513267840717012,
-    1504513079961059348,
-    1504513335981379674,
-    1519081613642829885,
-    1520590156862722248,
-    1504943469842534521,
-    1514368069970165830,
-    1514369250293448834,
-    1504215496201867325,
+    1503444580723589170, 1503800310009827389, 1503800597952987236,
+    1504513267840717012, 1504513079961059348, 1504513335981379674,
+    1519081613642829885, 1520590156862722248, 1504943469842534521,
+    1514368069970165830, 1514369250293448834, 1504215496201867325,
 }
 
 SUMMARY_CHANNELS: dict[str, list[int]] = {
@@ -70,13 +64,12 @@ MODEL_PRIORITY = [
     "gemini-flash-lite-latest",
     "gemini-flash-latest",
 ]
-
 ACTIVE_MODELS: list[str] = []
 
-# Limit concurrent Gemini calls so multiple players don't overwhelm the API
+# Max 3 concurrent Gemini calls so multiple players don't choke the API
 _SEMAPHORE = asyncio.Semaphore(3)
 
-_SKIP = (
+_SKIP_SIGNALS = (
     "RESOURCE_EXHAUSTED","429","UNAVAILABLE","503",
     "NOT_FOUND","404","overloaded","high demand","quota","rate limit",
 )
@@ -84,7 +77,7 @@ _SKIP = (
 
 def _should_skip(msg: str) -> bool:
     low = msg.lower()
-    return any(k.lower() in low for k in _SKIP)
+    return any(k.lower() in low for k in _SKIP_SIGNALS)
 
 
 def _discover_models() -> list[str]:
@@ -98,7 +91,7 @@ def _discover_models() -> list[str]:
                     found.append(a)
                     break
         result = found or api[:6]
-        print(f"[gemini] modelos confirmados: {result}")
+        print(f"[gemini] modelos: {[m.split('/')[-1] for m in result]}")
         return result
     except Exception as e:
         print(f"[gemini] erro ao listar: {e}")
@@ -106,7 +99,6 @@ def _discover_models() -> list[str]:
 
 
 def _call_gemini(prompt: str, max_tokens: int = 8192) -> str:
-    import time
     models = ACTIVE_MODELS or MODEL_PRIORITY
     errors = []
     for model in models:
@@ -116,118 +108,226 @@ def _call_gemini(prompt: str, max_tokens: int = 8192) -> str:
                     model=model,
                     contents=prompt,
                     config=types.GenerateContentConfig(
-                        temperature=0.9,
+                        temperature=0.92,
                         max_output_tokens=max_tokens,
                     ),
                 )
-                print(f"[gemini] ✅ {model.split('/')[-1]} (t{attempt+1})")
+                print(f"[gemini] ✅ {model.split('/')[-1]}")
                 return r.text.strip()
             except Exception as e:
                 msg = str(e)
-                print(f"[gemini] ⚠️  {model.split('/')[-1]} t{attempt+1}: {msg[:120]}")
+                print(f"[gemini] ⚠️  {model.split('/')[-1]} t{attempt+1}: {msg[:100]}")
                 if _should_skip(msg):
-                    errors.append(f"{model.split('/')[-1]}: {msg[:50]}")
+                    errors.append(f"{model.split('/')[-1]}")
                     if attempt == 0:
                         time.sleep(3)
                     break
-                errors.append(f"{model.split('/')[-1]}: erro")
+                errors.append(f"{model.split('/')[-1]}: erro inesperado")
                 break
-    raise RuntimeError("Todos os modelos indisponíveis: " + " | ".join(errors))
+    raise RuntimeError("Todos os modelos indisponíveis: " + ", ".join(errors))
 
 
-# ── Prompts ────────────────────────────────────────────────────────────────────
+# ── Narration prompt ───────────────────────────────────────────────────────────
 
 NARRATION_SYSTEM = """\
-Você é o Narrador Oficial de um servidor de Roleplay geopolítico mundial de alto nível.
-Sua função é transformar ações dos jogadores em narrações jornalísticas extensas, profundamente detalhadas, realistas e imersivas.
+Você é o Narrador Oficial de um servidor de Roleplay geopolítico mundial.
+Sua função é transformar ações dos jogadores em reportagens jornalísticas extensas, \
+profundamente detalhadas e completamente imersivas — como se fossem matérias de primeira página \
+da Reuters, AP ou Le Monde Diplomatique.
 
-═══════════════════════════════════════
+══════════════════════════════════════════════════
 REGRAS ABSOLUTAS
-═══════════════════════════════════════
-• Sempre em português do Brasil
-• Neutralidade total — jamais favoreça nenhum jogador, país ou facção
-• Realismo político, econômico, diplomático, militar e social rigoroso
-• Use dados quantitativos em TODA a narração: valores em USD/moeda local, percentuais, quantidades, prazos, distâncias, contingentes
-  Exemplos: "US$ 12,4 bilhões", "alta de 4,8% no PIB", "contingente de 45.000 soldados", "queda de 18% nas exportações"
-• Cite impactos em países vizinhos, blocos regionais e potências globais
-• Consequências plausíveis, equilibradas — sem vitórias ou derrotas absolutas
-• Mencione atores internacionais reais (ONU, FMI, OTAN, UE, etc.) quando pertinente
-• Escreva com profundidade histórica, contextualizando a ação dentro de tendências maiores
+══════════════════════════════════════════════════
+• Sempre em português do Brasil, tom formal e jornalístico
+• Neutralidade total — jamais favoreça jogador, país ou facção
+• Realismo rigoroso: política, economia, diplomacia, militarismo, sociedade
+• Comece com um DATELINE jornalístico. Exemplo:
+  **BERLIM, 29 de junho —** *Agências internacionais*
+• Use dados quantitativos ao longo de TODA a narração: valores em USD/moeda local,
+  percentuais, quantidades, prazos, distâncias, contingentes, índices econômicos
+• Cite atores internacionais reais quando pertinente (ONU, FMI, OTAN, UE, G20, etc.)
+• Mencione reações de países vizinhos, potências globais e blocos regionais
+• Consequências plausíveis e equilibradas — sem vitórias absolutas nem derrotas totais
+• Nunca inclua texto fora do formato definido abaixo
 
-═══════════════════════════════════════
+══════════════════════════════════════════════════
 TAMANHO MÍNIMO OBRIGATÓRIO
-═══════════════════════════════════════
-• Ação simples    → mínimo 5 parágrafos densos (300+ palavras)
-• Ação média      → mínimo 8 parágrafos densos (500+ palavras)
-• Ação complexa   → mínimo 12 parágrafos densos (800+ palavras)
-Cada parágrafo deve ser rico em detalhes. Não use parágrafos de 1-2 linhas.
+══════════════════════════════════════════════════
+Ação simples    → 5 parágrafos densos (350+ palavras)
+Ação média      → 9 parágrafos densos (600+ palavras)
+Ação complexa   → 13+ parágrafos densos (900+ palavras)
+Cada parágrafo: mínimo 4 linhas. Proibido parágrafos rasos.
 
-═══════════════════════════════════════
+══════════════════════════════════════════════════
+ESTRUTURA NARRATIVA OBRIGATÓRIA
+══════════════════════════════════════════════════
+A narração deve cobrir, nesta ordem:
+1. Contexto histórico e motivações por trás da ação
+2. Desenvolvimento concreto da ação (o que foi feito, como, onde, com quais recursos)
+3. Reações domésticas (governo, oposição, população, mercados internos)
+4. Reações internacionais e diplomáticas (aliados, adversários, organismos multilaterais)
+5. Impacto econômico detalhado (com valores, percentuais, setores afetados)
+6. Impacto social e humanitário
+7. Perspectivas, desdobramentos futuros e possíveis riscos
+
+══════════════════════════════════════════════════
 FORMATO OBRIGATÓRIO — copie os cabeçalhos exatamente
-═══════════════════════════════════════
+══════════════════════════════════════════════════
 
 📰 **Narração**
 
-[Texto longo e imersivo. Estruture em blocos temáticos: contexto histórico e motivações → desenvolvimento da ação → reações domésticas → reações internacionais e diplomáticas → impacto econômico detalhado → impacto social e humanitário → perspectivas e desdobramentos futuros. Use dados numéricos em cada bloco.]
+[Dateline + texto longo estruturado conforme acima]
 
 ⚖️ **Efeitos**
 
-✅ **Positivos:**
-• +[X]% [indicador específico] — [explicação de 1-2 linhas com contexto]
-• +[X]% [indicador específico] — [explicação de 1-2 linhas com contexto]
-• +[X]% [indicador específico] — [explicação de 1-2 linhas com contexto]
-• +[X]% [indicador específico] — [explicação de 1-2 linhas com contexto]
-• +[X]% [indicador específico] — [explicação de 1-2 linhas com contexto]
+**✅ Impactos Positivos**
 
-❌ **Negativos:**
-• -[X]% [indicador específico] — [explicação de 1-2 linhas com contexto]
-• -[X]% [indicador específico] — [explicação de 1-2 linhas com contexto]
-• -[X]% [indicador específico] — [explicação de 1-2 linhas com contexto]
-• -[X]% [indicador específico] — [explicação de 1-2 linhas com contexto]
-• -[X]% [indicador específico] — [explicação de 1-2 linhas com contexto]
+**📈 [Título descritivo do efeito positivo — ex: "Expansão Industrial e Geração de Empregos"]**
+[Parágrafo completo de 3 a 5 linhas explicando este efeito com profundidade. \
+Inclua dados numéricos concretos integrados naturalmente ao texto — não apenas percentuais soltos, \
+mas valores monetários, prazos, quantidades, comparações históricas. \
+Explique quem é beneficiado, em que prazo e quais as implicações de médio prazo.]
 
-Indicadores variados obrigatórios (use indicadores diferentes em cada narração):
-aprovação popular, PIB trimestral, inflação, exportações, importações, mão de obra qualificada,
-tensão diplomática, investimento estrangeiro direto, dívida pública, reservas cambiais,
-segurança interna, custos militares, apoio político interno, arrecadação fiscal, desemprego,
-custo de vida, índice de confiança empresarial, balança comercial, capacidade industrial,
-poder de compra, receita de turismo, produção agrícola, capacidade naval/aérea/terrestre, etc.
+**📈 [Título do segundo efeito positivo]**
+[Parágrafo completo com o mesmo nível de detalhe e dados integrados ao texto.]
+
+**📈 [Título do terceiro efeito positivo]**
+[Parágrafo completo...]
+
+**📈 [Título do quarto efeito positivo]**
+[Parágrafo completo...]
+
+**📈 [Título do quinto efeito positivo]**
+[Parágrafo completo...]
+
+**❌ Impactos Negativos**
+
+**📉 [Título descritivo do efeito negativo — ex: "Aumento da Dívida Pública e Pressão Fiscal"]**
+[Parágrafo completo de 3 a 5 linhas sobre este impacto negativo. \
+Seja realista sobre os riscos, inclua dados concretos, cite quem é prejudicado, \
+em que escala e quais as consequências de longo prazo se não houver correção de rota.]
+
+**📉 [Título do segundo efeito negativo]**
+[Parágrafo completo...]
+
+**📉 [Título do terceiro efeito negativo]**
+[Parágrafo completo...]
+
+**📉 [Título do quarto efeito negativo]**
+[Parágrafo completo...]
+
+**📉 [Título do quinto efeito negativo]**
+[Parágrafo completo...]
 """
 
 
 def make_narration_prompt(player: str, channel: str, action: str) -> str:
-    return (
-        f"{NARRATION_SYSTEM}\n\n---\n\n"
+    # Inject world context for AI consistency across sessions
+    context_block = ws.get_context_block()
+
+    # Inject last 3 narrations as world memory
+    recent = history.get(limit=3)
+    memory_lines = []
+    for e in reversed(recent):
+        snippet = e.get("narration", "")[:300].replace("\n", " ")
+        memory_lines.append(
+            f"• [{e.get('player_name','?')} — #{e.get('channel_name','?')}]: {snippet}…"
+        )
+    memory_block = (
+        "NARRAÇÕES RECENTES DO MUNDO RP (mantenha consistência com estes eventos):\n"
+        + "\n".join(memory_lines)
+    ) if memory_lines else ""
+
+    sections = [NARRATION_SYSTEM]
+    if context_block:
+        sections.append(context_block)
+    if memory_block:
+        sections.append(memory_block)
+    sections.append(
+        f"---\n\n"
         f"Jogador: {player}\n"
         f"Canal: #{channel}\n"
-        f"Ação do jogador:\n{action}\n\n"
-        f"Narre agora. Seja extenso, profundo e rico em dados numéricos. "
-        f"Siga o formato obrigatório à risca."
+        f"Ação:\n{action}\n\n"
+        f"Narre agora com máxima profundidade, imersão e dados concretos. "
+        f"Siga o formato e tamanho obrigatórios à risca."
     )
+    return "\n\n".join(sections)
+
+
+# ── Summary prompt ─────────────────────────────────────────────────────────────
+
+_SUMMARY_TOPIC = {
+    "geral":    "o contexto geral atual — eventos relevantes, tensões, alianças e desenvolvimentos recentes",
+    "eventos":  "os maiores eventos recentes — guerras, tratados, crises, revoluções, acordos históricos",
+    "economia": "a situação econômica — crescimento, crises, acordos comerciais, sanções, investimentos",
+    "militar":  "a situação militar — forças, conflitos, alianças, corridas armamentistas, operações",
+    "politica": "o panorama político — líderes, regimes, eleições, golpes, diplomacia, jogos de poder",
+    "guerra":   "os conflitos armados ativos — frentes, estratégias, baixas estimadas, territórios, perspectivas de paz",
+}
 
 
 def make_summary_prompt(categoria: str, messages_text: str) -> str:
-    topics = {
-        "geral":    "o contexto geral atual do RP, incluindo os eventos mais relevantes, tensões, alianças e desenvolvimentos recentes",
-        "eventos":  "os maiores e mais relevantes eventos recentes do RP — guerras, tratados, crises, revoluções, acordos históricos",
-        "economia": "a situação econômica atual do mundo RP — crescimento, crises, acordos comerciais, sanções, investimentos e tendências",
-        "militar":  "a situação militar atual — forças, conflitos, alianças militares, corridas armamentistas e operações em andamento",
-        "politica": "o panorama político atual — líderes, regimes, eleições, golpes, diplomacia e jogos de poder",
-        "guerra":   "os conflitos armados ativos — frentes de batalha, estratégias, baixas estimadas, territórios controlados e perspectivas de paz",
-    }
-    topic = topics.get(categoria, topics["geral"])
+    topic = _SUMMARY_TOPIC.get(categoria, _SUMMARY_TOPIC["geral"])
     return (
-        f"Você é um analista geopolítico sênior do mundo de Roleplay. "
-        f"Com base nas mensagens recentes dos canais do servidor, produza um relatório detalhado sobre {topic}.\n\n"
+        f"Você é um analista geopolítico sênior. Com base nas mensagens recentes dos canais do servidor RP, "
+        f"produza um relatório analítico detalhado sobre {topic}.\n\n"
         f"REGRAS:\n"
-        f"- Escreva em português do Brasil\n"
-        f"- Use dados e fatos das mensagens fornecidas\n"
-        f"- Seja analítico, objetivo e detalhado\n"
-        f"- Organize por tópicos/regiões quando relevante\n"
-        f"- Mínimo de 400 palavras\n\n"
+        f"• Português do Brasil, tom analítico e formal\n"
+        f"• Organize por tópicos ou regiões geográficas\n"
+        f"• Use dados das mensagens fornecidas\n"
+        f"• Mínimo 500 palavras\n"
+        f"• Destaque tendências, riscos e oportunidades\n\n"
         f"MENSAGENS DOS CANAIS:\n{messages_text}\n\n"
         f"Produza o relatório agora."
     )
+
+
+# ── World-state auto-update (every 10 actions) ─────────────────────────────────
+
+def _build_world_update_prompt(recent_narrations: list[dict]) -> str:
+    snippets = "\n".join(
+        f"• {e.get('player_name','?')}: {e.get('action','')[:150]}"
+        for e in recent_narrations
+    )
+    return (
+        f"Com base nas seguintes ações recentes de um servidor de Roleplay geopolítico, "
+        f"escreva um parágrafo conciso (máximo 200 palavras) descrevendo o estado atual do mundo RP — "
+        f"principais tensões, conflitos em andamento, alianças e situação econômica geral:\n\n"
+        f"{snippets}\n\nResuma agora em um único parágrafo."
+    )
+
+
+async def _maybe_update_world_state() -> None:
+    count = ws.increment_action_count()
+    if count % 10 != 0:
+        return
+    recent = history.get(limit=15)
+    if not recent:
+        return
+    try:
+        prompt  = _build_world_update_prompt(recent)
+        loop    = asyncio.get_event_loop()
+        summary = await loop.run_in_executor(None, lambda: _call_gemini(prompt, 512))
+        ws.set_ai_summary(summary)
+        print(f"[world] estado do mundo atualizado (a cada 10 ações)")
+    except Exception as e:
+        print(f"[world] erro ao atualizar estado: {e}")
+
+
+# ── Cooldown ───────────────────────────────────────────────────────────────────
+
+_last_action: dict[int, float] = {}   # user_id → unix timestamp
+
+
+def check_cooldown(user_id: int) -> float:
+    """Return remaining cooldown seconds (0 if ready)."""
+    last = _last_action.get(user_id, 0)
+    elapsed = time.time() - last
+    return max(0.0, USER_COOLDOWN_S - elapsed)
+
+
+def set_cooldown(user_id: int) -> None:
+    _last_action[user_id] = time.time()
 
 
 # ── Multi-part tracking ────────────────────────────────────────────────────────
@@ -252,15 +352,15 @@ def num_emoji(n: int) -> str:
 @dataclass
 class Pending:
     total:       int
-    parts:       dict[int, str]       = field(default_factory=dict)
-    message_ids: list[int]            = field(default_factory=list)
-    task:        asyncio.Task | None  = None
+    parts:       dict[int, str]      = field(default_factory=dict)
+    message_ids: list[int]           = field(default_factory=list)
+    task:        asyncio.Task | None = None
 
 
 _pending: dict[tuple[int, int], Pending] = {}
 
 
-# ── Narration core ─────────────────────────────────────────────────────────────
+# ── Narration sender ───────────────────────────────────────────────────────────
 
 async def narrate(
     author:      discord.Member | discord.User,
@@ -268,12 +368,12 @@ async def narrate(
     narr_ch:     discord.TextChannel,
     action:      str,
     message_ids: list[int],
-):
+) -> None:
     async with _SEMAPHORE:
         try:
             prompt = make_narration_prompt(author.display_name, src_ch.name, action)
             loop   = asyncio.get_event_loop()
-            text   = await loop.run_in_executor(None, _call_gemini, prompt, 8192)
+            text   = await loop.run_in_executor(None, lambda: _call_gemini(prompt, 8192))
 
             history.save(
                 message_ids  = message_ids,
@@ -284,29 +384,33 @@ async def narrate(
                 action       = action,
                 narration    = text,
             )
+            ws.update_from_narration(action, text, author.display_name)
 
             header = (
                 f"**📍 Ação de {author.mention}**\n"
-                f"> {action[:380]}{'…' if len(action) > 380 else ''}\n"
+                f"> {action[:400]}{'…' if len(action) > 400 else ''}\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             )
-            await _send(narr_ch, header, text, mention=author.mention)
+            await _send_chunked(narr_ch, header, text, mention=author.mention)
 
         except Exception as e:
             print(f"[narrate] ❌ {e}")
             await narr_ch.send(
-                f"⚠️ {author.mention} Não consegui narrar agora — "
+                f"⚠️ {author.mention} Não foi possível narrar agora — "
                 f"limite da API atingido. Tente novamente em alguns minutos."
             )
 
+    # Update world state every 10 actions (outside semaphore, non-blocking)
+    asyncio.create_task(_maybe_update_world_state())
 
-async def _send(
+
+async def _send_chunked(
     ch:      discord.TextChannel,
     header:  str,
     body:    str,
     mention: str = "",
-):
-    """Send header + body, chunked into ≤2000-char messages. Adds @mention to continuation chunks."""
+) -> None:
+    """Send header + body. Chunks that overflow 2000 chars carry the @mention."""
     full = header + body
     if len(full) <= 2000:
         await ch.send(full)
@@ -314,19 +418,19 @@ async def _send(
 
     await ch.send(header)
     cur = ""
-    chunk_n = 0
+    chunk_idx = 0
     for line in body.splitlines():
-        segment = (cur + "\n" + line) if cur else line
-        if len(segment) > 1900:
+        candidate = (cur + "\n" + line) if cur else line
+        if len(candidate) > 1900:
             if cur.strip():
-                prefix = f"{mention} " if mention and chunk_n > 0 else ""
+                prefix = f"{mention}\n" if mention and chunk_idx > 0 else ""
                 await ch.send(prefix + cur)
-                chunk_n += 1
+                chunk_idx += 1
             cur = line
         else:
-            cur = segment
+            cur = candidate
     if cur.strip():
-        prefix = f"{mention} " if mention and chunk_n > 0 else ""
+        prefix = f"{mention}\n" if mention and chunk_idx > 0 else ""
         await ch.send(prefix + cur)
 
 
@@ -337,23 +441,24 @@ async def _part_timeout(
     author:  discord.Member | discord.User,
     src_ch:  discord.TextChannel,
     narr_ch: discord.TextChannel,
-):
+) -> None:
     await asyncio.sleep(MULTIPART_WAIT)
     p = _pending.pop(key, None)
     if not p:
         return
     got     = sorted(p.parts)
     missing = [i for i in range(1, p.total+1) if i not in p.parts]
-    note    = f" Partes faltando: {missing}." if missing else ""
+    note    = f" Partes ausentes: {missing}." if missing else ""
     await src_ch.send(
         f"⏰ {author.mention} Tempo esgotado! "
-        f"Partes recebidas: **{got}** de {p.total}.{note} Narrando o que chegou..."
+        f"Partes recebidas: **{got}** de {p.total}.{note} Narrando..."
     )
     combined = "\n\n".join(p.parts[i] for i in got)
+    set_cooldown(author.id)
     await narrate(author, src_ch, narr_ch, combined, p.message_ids)
 
 
-# ── Discord bot ────────────────────────────────────────────────────────────────
+# ── Bot ────────────────────────────────────────────────────────────────────────
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -361,13 +466,13 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 
 
 @bot.event
-async def on_ready():
+async def on_ready() -> None:
     global ACTIVE_MODELS
-    loop         = asyncio.get_event_loop()
+    loop          = asyncio.get_event_loop()
     ACTIVE_MODELS = await loop.run_in_executor(None, _discover_models)
     await bot.tree.sync()
     print(f"[bot] ✅ {bot.user}")
-    print(f"[bot] 📡 {len(ACTIVE_MODELS)} modelos ativos")
+    print(f"[bot] 📡 {len(ACTIVE_MODELS)} modelos | semáforo={_SEMAPHORE._value}")
     print(f"[bot] 👁  {len(ACTION_CHANNELS)} canais de ação")
     print(f"[bot] 🗂  Slash commands sincronizados")
 
@@ -375,39 +480,41 @@ async def on_ready():
 # ── /historico ─────────────────────────────────────────────────────────────────
 
 @bot.tree.command(name="historico", description="Últimas narrações (filtre por jogador)")
-@app_commands.describe(jogador="Nome do jogador (opcional)", quantidade="1–10 narrações")
+@app_commands.describe(jogador="Nome do jogador (opcional)", quantidade="1–10")
 async def cmd_historico(
     interaction: discord.Interaction,
-    jogador:     str = None,
-    quantidade:  app_commands.Range[int, 1, 10] = 5,
-):
+    jogador: str = None,
+    quantidade: app_commands.Range[int, 1, 10] = 5,
+) -> None:
     await interaction.response.defer()
     entries = history.get(player_name=jogador, limit=quantidade)
     if not entries:
         label = f" para **{jogador}**" if jogador else ""
         await interaction.followup.send(f"Nenhuma narração encontrada{label}.")
         return
-    await _send_entries(interaction, entries, f"📜 Últimas {len(entries)} narrações" + (f" — {jogador}" if jogador else ""))
+    await _send_entries(interaction, entries,
+                        f"📜 Últimas {len(entries)} narrações" + (f" — {jogador}" if jogador else ""))
 
 
 # ── /historic ──────────────────────────────────────────────────────────────────
 
 @bot.tree.command(name="historic", description="Histórico de ações de um país")
-@app_commands.describe(pais="Nome do país (ex: Alemanha, Brasil, Rússia)", quantidade="1–15 entradas")
+@app_commands.describe(pais="Nome do país (ex: Alemanha)", quantidade="1–15")
 async def cmd_historic(
     interaction: discord.Interaction,
-    pais:        str,
-    quantidade:  app_commands.Range[int, 1, 15] = 8,
-):
+    pais: str,
+    quantidade: app_commands.Range[int, 1, 15] = 8,
+) -> None:
     await interaction.response.defer()
     entries = history.get_by_country(pais, limit=quantidade)
     if not entries:
         await interaction.followup.send(
             f"Nenhuma narração encontrada para **{pais}**.\n"
-            f"Dica: o nome do país deve aparecer no texto da ação registrada."
+            f"O nome do país precisa aparecer no texto da ação registrada."
         )
         return
-    await _send_entries(interaction, entries, f"🗺️ Histórico: **{pais}** ({len(entries)} entradas)")
+    await _send_entries(interaction, entries,
+                        f"🗺️ Histórico — **{pais}** ({len(entries)} entradas)")
 
 
 # ── /ranking ───────────────────────────────────────────────────────────────────
@@ -416,16 +523,16 @@ async def cmd_historic(
 @app_commands.describe(quantidade="Quantos jogadores mostrar (1–20)")
 async def cmd_ranking(
     interaction: discord.Interaction,
-    quantidade:  app_commands.Range[int, 1, 20] = 10,
-):
+    quantidade: app_commands.Range[int, 1, 20] = 10,
+) -> None:
     await interaction.response.defer()
     rows = history.get_ranking(limit=quantidade)
     if not rows:
         await interaction.followup.send("Nenhuma ação registrada ainda.")
         return
 
-    lines = [f"## 🏆 Ranking de Jogadores\n"]
     medals = ["🥇","🥈","🥉"] + ["🎖️"] * 17
+    lines  = ["## 🏆 Ranking de Jogadores — RP Mundial\n"]
     for i, r in enumerate(rows):
         try:
             dt   = datetime.fromisoformat(r["last_ts"])
@@ -440,66 +547,64 @@ async def cmd_ranking(
     msg = "\n".join(lines)
     if len(msg) <= 2000:
         await interaction.followup.send(msg)
-    else:
-        cur = ""
-        for line in lines:
-            if len(cur) + len(line) + 1 > 1900:
-                await interaction.followup.send(cur)
-                cur = line
-            else:
-                cur += "\n" + line
-        if cur.strip():
+        return
+    cur = ""
+    for line in lines:
+        if len(cur) + len(line) + 1 > 1900:
             await interaction.followup.send(cur)
+            cur = line
+        else:
+            cur += "\n" + line
+    if cur.strip():
+        await interaction.followup.send(cur)
 
 
 # ── /summary ───────────────────────────────────────────────────────────────────
 
-SUMMARY_CHOICES = [
+@bot.tree.command(name="summary", description="Resumo analítico do contexto atual do RP")
+@app_commands.describe(categoria="Categoria do resumo")
+@app_commands.choices(categoria=[
     app_commands.Choice(name="Geral",    value="geral"),
     app_commands.Choice(name="Eventos",  value="eventos"),
     app_commands.Choice(name="Economia", value="economia"),
     app_commands.Choice(name="Militar",  value="militar"),
     app_commands.Choice(name="Política", value="politica"),
     app_commands.Choice(name="Guerra",   value="guerra"),
-]
-
-
-@bot.tree.command(name="summary", description="Resumo do contexto atual do RP por categoria")
-@app_commands.describe(categoria="Categoria do resumo")
-@app_commands.choices(categoria=SUMMARY_CHOICES)
+])
 async def cmd_summary(
     interaction: discord.Interaction,
-    categoria:   app_commands.Choice[str] = None,
-):
+    categoria: app_commands.Choice[str] = None,
+) -> None:
     cat = categoria.value if categoria else "geral"
     await interaction.response.defer()
 
     channel_ids = SUMMARY_CHANNELS.get(cat, SUMMARY_CHANNELS["geral"])
-    msgs_text   = await _fetch_channel_context(channel_ids, per_channel=25)
+    msgs_text   = await _fetch_channel_context(channel_ids, per_channel=30)
 
     if not msgs_text.strip():
         await interaction.followup.send(
-            "Não encontrei mensagens suficientes nos canais para gerar um resumo."
+            "Não encontrei mensagens suficientes para gerar um resumo."
         )
         return
 
     await interaction.followup.send(
-        f"⏳ Gerando resumo de **{cat.capitalize()}**... (pode levar alguns segundos)"
+        f"⏳ Gerando análise de **{cat.capitalize()}**..."
     )
 
     try:
         prompt  = make_summary_prompt(cat, msgs_text)
         loop    = asyncio.get_event_loop()
         summary = await loop.run_in_executor(None, lambda: _call_gemini(prompt, 4096))
-        header  = f"## 📊 Summary — {cat.capitalize()}\n"
-        await _send(interaction.channel, header, summary)
+        header  = f"## 📊 Análise — {cat.capitalize()}\n"
+        await _send_chunked(interaction.channel, header, summary)
     except Exception as e:
         print(f"[summary] ❌ {e}")
-        await interaction.channel.send("Erro ao gerar o resumo. Tente novamente em instantes.")
+        await interaction.channel.send(
+            "Erro ao gerar o resumo. Tente novamente em instantes."
+        )
 
 
-async def _fetch_channel_context(channel_ids: list[int], per_channel: int = 25) -> str:
-    """Fetch recent non-bot messages from channels and return as formatted text."""
+async def _fetch_channel_context(channel_ids: list[int], per_channel: int = 30) -> str:
     parts = []
     for cid in channel_ids:
         ch = bot.get_channel(cid)
@@ -510,20 +615,20 @@ async def _fetch_channel_context(channel_ids: list[int], per_channel: int = 25) 
                 if msg.author.bot:
                     continue
                 ts   = msg.created_at.strftime("%d/%m %H:%M")
-                line = f"[#{ch.name} | {msg.author.display_name} | {ts}]: {msg.content[:300]}"
-                parts.append(line)
+                text = msg.content[:350].replace("\n", " ")
+                parts.append(f"[#{ch.name} | {msg.author.display_name} | {ts}]: {text}")
         except Exception as e:
-            print(f"[summary] erro ao ler #{ch.name}: {e}")
-    return "\n".join(reversed(parts))   # chronological order
+            print(f"[summary] erro ao ler {cid}: {e}")
+    return "\n".join(reversed(parts))
 
 
-# ── Shared helper for entry display ───────────────────────────────────────────
+# ── Shared entry display ───────────────────────────────────────────────────────
 
 async def _send_entries(
     interaction: discord.Interaction,
-    entries:     list[dict],
-    title:       str,
-):
+    entries: list[dict],
+    title: str,
+) -> None:
     body = ""
     for i, e in enumerate(entries, 1):
         try:
@@ -535,11 +640,10 @@ async def _send_entries(
         np = e.get("narration", "")
         body += (
             f"\n**{i}. {e.get('player_name','?')}** — #{e.get('channel_name','?')} — {when}\n"
-            f"> 📝 *{ap[:160]}{'…' if len(ap)>160 else ''}*\n"
-            f"{np[:420]}{'…' if len(np)>420 else ''}\n"
-            f"{'─'*40}\n"
+            f"> 📝 *{ap[:170]}{'…' if len(ap)>170 else ''}*\n"
+            f"{np[:450]}{'…' if len(np)>450 else ''}\n"
+            f"{'─'*42}\n"
         )
-
     full = f"## {title}\n{body}"
     if len(full) <= 2000:
         await interaction.followup.send(full)
@@ -558,20 +662,17 @@ async def _send_entries(
 # ── on_message_delete ──────────────────────────────────────────────────────────
 
 @bot.event
-async def on_message_delete(message: discord.Message):
-    if message.author.bot:
+async def on_message_delete(message: discord.Message) -> None:
+    if message.author.bot or message.channel.id not in ACTION_CHANNELS:
         return
-    if message.channel.id not in ACTION_CHANNELS:
-        return
-    removed = history.delete_by_message_id(message.id)
-    if removed:
-        print(f"[history] entrada removida — message_id={message.id}")
+    if history.delete_by_message_id(message.id):
+        print(f"[history] entrada removida — id={message.id} autor={message.author.display_name}")
 
 
 # ── on_message ─────────────────────────────────────────────────────────────────
 
 @bot.event
-async def on_message(message: discord.Message):
+async def on_message(message: discord.Message) -> None:
     if message.author.bot:
         return
     if message.channel.id not in ACTION_CHANNELS:
@@ -584,18 +685,29 @@ async def on_message(message: discord.Message):
 
     narr_ch = bot.get_channel(NARRATION_CHANNEL_ID)
     if narr_ch is None:
-        print(f"[bot] ⚠️  Canal {NARRATION_CHANNEL_ID} não encontrado")
+        print(f"[bot] ⚠️  canal {NARRATION_CHANNEL_ID} não encontrado")
         return
 
+    # Cooldown check (skip for multi-part continuations)
     key      = (message.channel.id, message.author.id)
     part_inf = detect_part(text)
 
-    # ── Ação simples (sem partes) ──────────────────────────────────────────────
+    if part_inf is None or message.author.id not in {p.message_ids[0] if p.message_ids else -1
+                                                      for p in _pending.values()}:
+        remaining = check_cooldown(message.author.id)
+        if remaining > 0 and key not in _pending:
+            await message.reply(
+                f"⏳ Aguarde **{remaining:.0f}s** antes de enviar outra ação.",
+                delete_after=remaining
+            )
+            return
+
+    # ── Ação simples ───────────────────────────────────────────────────────────
     if part_inf is None:
         p = _pending.pop(key, None)
         if p and p.task:
             p.task.cancel()
-
+        set_cooldown(message.author.id)
         await message.add_reaction("📰")
         asyncio.create_task(
             narrate(message.author, message.channel, narr_ch, text, [message.id])
@@ -614,7 +726,7 @@ async def on_message(message: discord.Message):
         )
         await message.channel.send(
             f"📋 {message.author.mention} Ação em **{total} parte(s)** detectada. "
-            f"Você tem **{MULTIPART_WAIT} segundos** para enviar todas as partes neste canal."
+            f"Você tem **{MULTIPART_WAIT}s** para enviar todas as partes neste canal."
         )
     else:
         p = _pending[key]
@@ -638,6 +750,7 @@ async def on_message(message: discord.Message):
         await message.channel.send(
             f"✅ {message.author.mention} Todas as **{total} partes** recebidas! Narrando..."
         )
+        set_cooldown(message.author.id)
         asyncio.create_task(
             narrate(message.author, message.channel, narr_ch, combined, ids)
         )
@@ -645,5 +758,5 @@ async def on_message(message: discord.Message):
     await bot.process_commands(message)
 
 
-def run_bot():
+def run_bot() -> None:
     bot.run(DISCORD_TOKEN)
