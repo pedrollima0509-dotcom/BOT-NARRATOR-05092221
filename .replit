@@ -30,7 +30,6 @@ outputType = "console"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = "cd discord-bot && python main.py"
-waitForPort = 3000
 
 [agent]
 stack = "PNPM_WORKSPACE"
