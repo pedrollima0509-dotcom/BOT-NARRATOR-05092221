@@ -25,24 +25,28 @@ def _save(data: list[dict]) -> None:
 # ── Write ──────────────────────────────────────────────────────────────────────
 
 def save(
-    message_ids:  list[int],
-    player_name:  str,
-    player_id:    int,
-    channel_name: str,
-    channel_id:   int,
-    action:       str,
-    narration:    str,
+    message_ids:          list[int],
+    player_name:          str,
+    player_id:            int,
+    channel_name:         str,
+    channel_id:           int,
+    action:               str,
+    narration:            str,
+    narration_msg_ids:    list[int] | None = None,
+    narration_channel_id: int | None       = None,
 ) -> None:
     data = _load()
     data.append({
-        "ts":           datetime.now(timezone.utc).isoformat(),
-        "message_ids":  message_ids,
-        "player_name":  player_name,
-        "player_id":    player_id,
-        "channel_name": channel_name,
-        "channel_id":   channel_id,
-        "action":       action[:1000],
-        "narration":    narration[:5000],
+        "ts":                    datetime.now(timezone.utc).isoformat(),
+        "message_ids":           message_ids,
+        "player_name":           player_name,
+        "player_id":             player_id,
+        "channel_name":          channel_name,
+        "channel_id":            channel_id,
+        "action":                action[:1000],
+        "narration":             narration[:5000],
+        "narration_msg_ids":     narration_msg_ids or [],
+        "narration_channel_id":  narration_channel_id,
     })
     _save(data[-_MAX:])
 

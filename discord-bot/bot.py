@@ -421,23 +421,30 @@ async def narrate(
             loop   = asyncio.get_event_loop()
             text   = await loop.run_in_executor(None, lambda: _call_gemini(prompt, 8192))
 
-            history.save(
-                message_ids  = message_ids,
-                player_name  = author.display_name,
-                player_id    = author.id,
-                channel_name = src_ch.name,
-                channel_id   = src_ch.id,
-                action       = action,
-                narration    = text,
-            )
-            ws.update_from_narration(action, text, author.display_name)
+            # Build action link (first message in source channel)
+            action_link = _msg_link(src_ch.id, message_ids[0]) if message_ids else ""
+            link_line   = f"🔗 [Ver ação original]({action_link})\n" if action_link else ""
 
             header = (
                 f"**📍 Ação de {author.mention}**\n"
                 f"> {action[:400]}{'…' if len(action) > 400 else ''}\n"
+                f"{link_line}"
                 f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             )
-            await _send_chunked(narr_ch, header, text, mention=author.mention)
+            narr_msg_ids = await _send_chunked(narr_ch, header, text, mention=author.mention)
+
+            history.save(
+                message_ids          = message_ids,
+                player_name          = author.display_name,
+                player_id            = author.id,
+                channel_name         = src_ch.name,
+                channel_id           = src_ch.id,
+                action               = action,
+                narration            = text,
+                narration_msg_ids    = narr_msg_ids,
+                narration_channel_id = narr_ch.id,
+            )
+            ws.update_from_narration(action, text, author.display_name)
 
         except Exception as e:
             print(f"[narrate] ❌ {e}")
@@ -450,19 +457,26 @@ async def narrate(
     asyncio.create_task(_maybe_update_world_state())
 
 
+def _msg_link(channel_id: int, message_id: int) -> str:
+    return f"https://discord.com/channels/{GUILD_ID}/{channel_id}/{message_id}"
+
+
 async def _send_chunked(
     ch:      discord.TextChannel,
     header:  str,
     body:    str,
     mention: str = "",
-) -> None:
-    """Send header + body. Chunks that overflow 2000 chars carry the @mention."""
+) -> list[int]:
+    """Send header + body chunked into ≤2000-char messages.
+    Continuation chunks carry the @mention. Returns list of sent message IDs."""
+    sent: list[int] = []
     full = header + body
     if len(full) <= 2000:
-        await ch.send(full)
-        return
+        m = await ch.send(full)
+        return [m.id]
 
-    await ch.send(header)
+    m = await ch.send(header)
+    sent.append(m.id)
     cur = ""
     chunk_idx = 0
     for line in body.splitlines():
@@ -470,14 +484,17 @@ async def _send_chunked(
         if len(candidate) > 1900:
             if cur.strip():
                 prefix = f"{mention}\n" if mention and chunk_idx > 0 else ""
-                await ch.send(prefix + cur)
+                m = await ch.send(prefix + cur)
+                sent.append(m.id)
                 chunk_idx += 1
             cur = line
         else:
             cur = candidate
     if cur.strip():
         prefix = f"{mention}\n" if mention and chunk_idx > 0 else ""
-        await ch.send(prefix + cur)
+        m = await ch.send(prefix + cur)
+        sent.append(m.id)
+    return sent
 
 
 # ── Multi-part timeout ─────────────────────────────────────────────────────────
