@@ -266,6 +266,44 @@ _SUMMARY_TOPIC = {
 }
 
 
+def make_status_prompt(pais: str, narrations: list[dict], channel_msgs: str) -> str:
+    narr_block = ""
+    for e in narrations:
+        ts  = e.get("ts", "")[:10]
+        act = e.get("action", "")[:200].replace("\n", " ")
+        nar = e.get("narration", "")[:500].replace("\n", " ")
+        narr_block += f"\n[{ts}] Ação: {act}\nNarração: {nar}…\n"
+
+    return (
+        f"Você é um analista-chefe de inteligência geopolítica. "
+        f"Com base nos dados abaixo sobre **{pais}**, produza um DOSSIÊ COMPLETO E DETALHADO do país no contexto do RP.\n\n"
+        f"REGRAS:\n"
+        f"• Português do Brasil, tom de relatório de inteligência — formal, denso, factual\n"
+        f"• Use APENAS dados presentes nos textos fornecidos; não invente fatos que não estejam lá\n"
+        f"• Seja específico e quantitativo sempre que possível\n"
+        f"• Mínimo de 600 palavras\n\n"
+        f"ESTRUTURA OBRIGATÓRIA — use estes cabeçalhos exatamente:\n\n"
+        f"🌐 **Dossiê — {pais}**\n\n"
+        f"**🏛️ Situação Política Interna**\n"
+        f"[Análise do governo, estabilidade, liderança, tensões internas, aprovação popular, riscos políticos]\n\n"
+        f"**💰 Situação Econômica**\n"
+        f"[PIB estimado, setores chave, balança comercial, dívida, moeda, tendências, sanções ou acordos]\n\n"
+        f"**⚔️ Capacidade Militar**\n"
+        f"[Forças armadas, equipamentos notáveis, alianças militares, conflitos ativos, doutrina de defesa]\n\n"
+        f"**🤝 Relações Internacionais**\n"
+        f"[Aliados principais, adversários, participação em blocos, status diplomático, tratados vigentes]\n\n"
+        f"**📋 Eventos Recentes Mais Relevantes**\n"
+        f"[Cronologia dos fatos mais impactantes registrados para este país no RP]\n\n"
+        f"**⚠️ Tensões e Riscos em Curso**\n"
+        f"[Ameaças concretas, conflitos latentes, vulnerabilidades estratégicas, dependências críticas]\n\n"
+        f"**🔮 Perspectiva e Projeção**\n"
+        f"[Tendência dos próximos meses no RP: ascensão, estagnação ou declínio — e por quê]\n\n"
+        f"---\nDados das narrações registradas sobre {pais}:\n{narr_block or '(nenhuma narração registrada)'}\n\n"
+        f"Mensagens recentes dos canais que mencionam {pais}:\n{channel_msgs or '(nenhuma menção encontrada)'}\n\n"
+        f"Produza o dossiê agora com máximo de detalhes baseados nos dados acima."
+    )
+
+
 def make_summary_prompt(categoria: str, messages_text: str) -> str:
     topic = _SUMMARY_TOPIC.get(categoria, _SUMMARY_TOPIC["geral"])
     return (
@@ -515,6 +553,70 @@ async def cmd_historic(
         return
     await _send_entries(interaction, entries,
                         f"🗺️ Histórico — **{pais}** ({len(entries)} entradas)")
+
+
+# ── /status ────────────────────────────────────────────────────────────────────
+
+@bot.tree.command(name="status", description="Dossiê completo de inteligência sobre um país")
+@app_commands.describe(pais="Nome do país (ex: Alemanha, Brasil, China)")
+async def cmd_status(
+    interaction: discord.Interaction,
+    pais: str,
+) -> None:
+    await interaction.response.defer()
+    await interaction.followup.send(
+        f"🔍 Compilando dossiê de **{pais}**... (pode levar alguns segundos)"
+    )
+
+    # 1. Fetch all narrations mentioning the country
+    narrations = history.get_by_country(pais, limit=20)
+
+    # 2. Scan readable channels for any messages mentioning the country
+    channel_msgs = await _fetch_country_mentions(pais, limit_per_channel=40)
+
+    if not narrations and not channel_msgs.strip():
+        await interaction.channel.send(
+            f"⚠️ Nenhum dado encontrado sobre **{pais}** nos canais ou histórico de narrações.\n"
+            f"O nome do país precisa ter aparecido em ações ou mensagens registradas."
+        )
+        return
+
+    try:
+        prompt  = make_status_prompt(pais, narrations, channel_msgs)
+        loop    = asyncio.get_event_loop()
+        dossier = await loop.run_in_executor(None, lambda: _call_gemini(prompt, 6144))
+        await _send_chunked(interaction.channel, "", dossier)
+    except Exception as e:
+        print(f"[status] ❌ {e}")
+        await interaction.channel.send(
+            "Erro ao gerar o dossiê. Tente novamente em instantes."
+        )
+
+
+async def _fetch_country_mentions(country: str, limit_per_channel: int = 40) -> str:
+    """Scan all readable channels for messages that mention the country name."""
+    term  = country.lower()
+    parts = []
+    for cid in READABLE_CHANNELS:
+        ch = bot.get_channel(cid)
+        if ch is None:
+            continue
+        try:
+            async for msg in ch.history(limit=limit_per_channel):
+                if msg.author.bot:
+                    continue
+                if term not in msg.content.lower():
+                    continue
+                ts   = msg.created_at.strftime("%d/%m %H:%M")
+                text = msg.content[:300].replace("\n", " ")
+                parts.append(f"[#{ch.name} | {msg.author.display_name} | {ts}]: {text}")
+        except Exception as e:
+            print(f"[status] erro ao ler #{getattr(ch,'name',cid)}: {e}")
+
+    # Chronological order, cap total context
+    ordered = list(reversed(parts))
+    joined  = "\n".join(ordered)
+    return joined[:6000]   # cap to avoid token overflow
 
 
 # ── /ranking ───────────────────────────────────────────────────────────────────
