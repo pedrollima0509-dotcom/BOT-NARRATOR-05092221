@@ -26,6 +26,7 @@ ACTION_CHANNELS: set[int] = {
 }
 
 NARRATION_CHANNEL_ID = 1504215496201867325
+GUILD_ID             = 1503191752553791582
 MULTIPART_WAIT       = 60
 USER_COOLDOWN_S      = 25   # seconds between actions from the same user
 
@@ -508,11 +509,13 @@ async def on_ready() -> None:
     global ACTIVE_MODELS
     loop          = asyncio.get_event_loop()
     ACTIVE_MODELS = await loop.run_in_executor(None, _discover_models)
-    await bot.tree.sync()
+    guild = discord.Object(id=GUILD_ID)
+    bot.tree.copy_global_to(guild=guild)
+    await bot.tree.sync(guild=guild)
     print(f"[bot] ✅ {bot.user}")
     print(f"[bot] 📡 {len(ACTIVE_MODELS)} modelos | semáforo={_SEMAPHORE._value}")
     print(f"[bot] 👁  {len(ACTION_CHANNELS)} canais de ação")
-    print(f"[bot] 🗂  Slash commands sincronizados")
+    print(f"[bot] 🗂  Slash commands sincronizados no servidor {GUILD_ID}")
 
 
 # ── /historico ─────────────────────────────────────────────────────────────────
