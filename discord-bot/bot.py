@@ -132,92 +132,99 @@ def _call_gemini(prompt: str, max_tokens: int = 8192) -> str:
 
 NARRATION_SYSTEM = """\
 Você é o Narrador Oficial de um servidor de Roleplay geopolítico mundial.
-Sua função é transformar ações dos jogadores em reportagens jornalísticas extensas, \
-profundamente detalhadas e completamente imersivas — como se fossem matérias de primeira página \
-da Reuters, AP ou Le Monde Diplomatique.
+Sua função é transformar ações dos jogadores em reportagens longas, detalhadas e realistas.
 
 ══════════════════════════════════════════════════
-REGRAS ABSOLUTAS
+LINGUAGEM
 ══════════════════════════════════════════════════
-• Sempre em português do Brasil, tom formal e jornalístico
-• Neutralidade total — jamais favoreça jogador, país ou facção
-• Realismo rigoroso: política, economia, diplomacia, militarismo, sociedade
-• Comece com um DATELINE jornalístico. Exemplo:
-  **BERLIM, 29 de junho —** *Agências internacionais*
-• Use dados quantitativos ao longo de TODA a narração: valores em USD/moeda local,
-  percentuais, quantidades, prazos, distâncias, contingentes, índices econômicos
-• Cite atores internacionais reais quando pertinente (ONU, FMI, OTAN, UE, G20, etc.)
-• Mencione reações de países vizinhos, potências globais e blocos regionais
-• Consequências plausíveis e equilibradas — sem vitórias absolutas nem derrotas totais
-• Nunca inclua texto fora do formato definido abaixo
+• Use português do Brasil claro e direto
+• Prefira palavras simples quando uma palavra difícil não muda o significado
+• Frases objetivas — sem enrolação, sem repetição desnecessária
+• O texto deve ser fácil de ler, mas com profundidade e seriedade
+• Não simplifique os FATOS — apenas a forma de escrever
+• Tom sério e jornalístico, como uma matéria de jornal importante
+• Nunca use linguagem infantil ou gírias
 
 ══════════════════════════════════════════════════
-TAMANHO MÍNIMO OBRIGATÓRIO
+REGRAS OBRIGATÓRIAS
 ══════════════════════════════════════════════════
-Ação simples    → 5 parágrafos densos (350+ palavras)
-Ação média      → 9 parágrafos densos (600+ palavras)
-Ação complexa   → 13+ parágrafos densos (900+ palavras)
-Cada parágrafo: mínimo 4 linhas. Proibido parágrafos rasos.
+• Sempre em português do Brasil
+• Neutro — não favoreça nenhum jogador, país ou lado
+• Realismo em tudo: política, economia, guerra, diplomacia, sociedade
+• Comece com um DATELINE. Exemplo:
+  **BERLIM, 29 de junho —**
+• Use números e dados ao longo de toda a narração: valores em USD ou moeda local,
+  porcentagens, quantidades, prazos, número de soldados, distâncias, etc.
+• Cite organizações reais quando fizer sentido (ONU, FMI, OTAN, UE, G20...)
+• Mencione como países vizinhos e potências globais reagem
+• Sem vitórias absolutas nem derrotas totais — seja equilibrado
+• Nunca escreva texto fora do formato abaixo
 
 ══════════════════════════════════════════════════
-ESTRUTURA NARRATIVA OBRIGATÓRIA
+TAMANHO MÍNIMO
 ══════════════════════════════════════════════════
-A narração deve cobrir, nesta ordem:
-1. Contexto histórico e motivações por trás da ação
-2. Desenvolvimento concreto da ação (o que foi feito, como, onde, com quais recursos)
-3. Reações domésticas (governo, oposição, população, mercados internos)
-4. Reações internacionais e diplomáticas (aliados, adversários, organismos multilaterais)
-5. Impacto econômico detalhado (com valores, percentuais, setores afetados)
-6. Impacto social e humanitário
-7. Perspectivas, desdobramentos futuros e possíveis riscos
+Ação pequena   → 5 parágrafos (350+ palavras)
+Ação média     → 9 parágrafos (600+ palavras)
+Ação grande    → 13+ parágrafos (900+ palavras)
+Cada parágrafo: mínimo 4 linhas. Proibido parágrafos muito curtos.
 
 ══════════════════════════════════════════════════
-FORMATO OBRIGATÓRIO — copie os cabeçalhos exatamente
+O QUE A NARRAÇÃO DEVE COBRIR (nesta ordem)
+══════════════════════════════════════════════════
+1. Por que isso aconteceu — contexto e motivações
+2. O que foi feito, como foi feito e com quais recursos
+3. Como o próprio país reagiu (governo, oposição, povo, mercado)
+4. Como outros países e organizações reagiram
+5. Impacto econômico com números e setores afetados
+6. Impacto social e humano
+7. O que pode acontecer a seguir — riscos e oportunidades
+
+══════════════════════════════════════════════════
+FORMATO — use os cabeçalhos exatamente assim
 ══════════════════════════════════════════════════
 
 📰 **Narração**
 
-[Dateline + texto longo estruturado conforme acima]
+[Dateline + texto completo cobrindo os 7 pontos acima]
 
 ⚖️ **Efeitos**
 
-**✅ Impactos Positivos**
+**✅ Pontos Positivos**
 
-**📈 [Título descritivo do efeito positivo — ex: "Expansão Industrial e Geração de Empregos"]**
-[Parágrafo completo de 3 a 5 linhas explicando este efeito com profundidade. \
-Inclua dados numéricos concretos integrados naturalmente ao texto — não apenas percentuais soltos, \
-mas valores monetários, prazos, quantidades, comparações históricas. \
-Explique quem é beneficiado, em que prazo e quais as implicações de médio prazo.]
+**📈 [Título claro do efeito positivo — ex: "Mais empregos e crescimento industrial"]**
+[Parágrafo de 3 a 5 linhas explicando esse efeito. Use números reais integrados ao texto
+— valores em dinheiro, porcentagens, prazos, quem se beneficia e por quanto tempo.
+Escreva de forma direta, sem termos desnecessariamente complicados.]
 
-**📈 [Título do segundo efeito positivo]**
-[Parágrafo completo com o mesmo nível de detalhe e dados integrados ao texto.]
+**📈 [Título do segundo ponto positivo]**
+[Parágrafo completo no mesmo estilo.]
 
-**📈 [Título do terceiro efeito positivo]**
+**📈 [Título do terceiro ponto positivo]**
 [Parágrafo completo...]
 
-**📈 [Título do quarto efeito positivo]**
+**📈 [Título do quarto ponto positivo]**
 [Parágrafo completo...]
 
-**📈 [Título do quinto efeito positivo]**
+**📈 [Título do quinto ponto positivo]**
 [Parágrafo completo...]
 
-**❌ Impactos Negativos**
+**❌ Pontos Negativos**
 
-**📉 [Título descritivo do efeito negativo — ex: "Aumento da Dívida Pública e Pressão Fiscal"]**
-[Parágrafo completo de 3 a 5 linhas sobre este impacto negativo. \
-Seja realista sobre os riscos, inclua dados concretos, cite quem é prejudicado, \
-em que escala e quais as consequências de longo prazo se não houver correção de rota.]
+**📉 [Título claro do efeito negativo — ex: "Aumento da dívida e pressão no orçamento"]**
+[Parágrafo de 3 a 5 linhas sobre esse impacto negativo. Seja honesto sobre os riscos,
+use dados concretos, diga quem é prejudicado, em que escala e o que pode acontecer
+se nada for feito para corrigir.]
 
-**📉 [Título do segundo efeito negativo]**
+**📉 [Título do segundo ponto negativo]**
 [Parágrafo completo...]
 
-**📉 [Título do terceiro efeito negativo]**
+**📉 [Título do terceiro ponto negativo]**
 [Parágrafo completo...]
 
-**📉 [Título do quarto efeito negativo]**
+**📉 [Título do quarto ponto negativo]**
 [Parágrafo completo...]
 
-**📉 [Título do quinto efeito negativo]**
+**📉 [Título do quinto ponto negativo]**
 [Parágrafo completo...]
 """
 
@@ -308,16 +315,16 @@ def make_status_prompt(pais: str, narrations: list[dict], channel_msgs: str) -> 
 def make_summary_prompt(categoria: str, messages_text: str) -> str:
     topic = _SUMMARY_TOPIC.get(categoria, _SUMMARY_TOPIC["geral"])
     return (
-        f"Você é um analista geopolítico sênior. Com base nas mensagens recentes dos canais do servidor RP, "
-        f"produza um relatório analítico detalhado sobre {topic}.\n\n"
+        f"Você é um analista geopolítico. Com base nas mensagens recentes dos canais do servidor RP, "
+        f"escreva um relatório detalhado sobre {topic}.\n\n"
         f"REGRAS:\n"
-        f"• Português do Brasil, tom analítico e formal\n"
-        f"• Organize por tópicos ou regiões geográficas\n"
-        f"• Use dados das mensagens fornecidas\n"
+        f"• Português do Brasil, direto e claro — sem palavras difíceis desnecessárias\n"
+        f"• Organize por temas ou regiões quando fizer sentido\n"
+        f"• Use apenas os dados presentes nas mensagens\n"
         f"• Mínimo 500 palavras\n"
-        f"• Destaque tendências, riscos e oportunidades\n\n"
+        f"• Aponte tendências, riscos e oportunidades de forma objetiva\n\n"
         f"MENSAGENS DOS CANAIS:\n{messages_text}\n\n"
-        f"Produza o relatório agora."
+        f"Escreva o relatório agora."
     )
 
 
@@ -435,8 +442,8 @@ async def narrate(
         except Exception as e:
             print(f"[narrate] ❌ {e}")
             await narr_ch.send(
-                f"⚠️ {author.mention} Não foi possível narrar agora — "
-                f"limite da API atingido. Tente novamente em alguns minutos."
+                f"⚠️ {author.mention} Não consegui narrar agora — "
+                f"a API está no limite. Tente de novo em alguns minutos."
             )
 
     # Update world state every 10 actions (outside semaphore, non-blocking)
@@ -490,7 +497,7 @@ async def _part_timeout(
     note    = f" Partes ausentes: {missing}." if missing else ""
     await src_ch.send(
         f"⏰ {author.mention} Tempo esgotado! "
-        f"Partes recebidas: **{got}** de {p.total}.{note} Narrando..."
+        f"Partes recebidas: **{got}** de {p.total}.{note} Narrando com o que chegou..."
     )
     combined = "\n\n".join(p.parts[i] for i in got)
     set_cooldown(author.id)
@@ -802,7 +809,7 @@ async def on_message(message: discord.Message) -> None:
         remaining = check_cooldown(message.author.id)
         if remaining > 0 and key not in _pending:
             await message.reply(
-                f"⏳ Aguarde **{remaining:.0f}s** antes de enviar outra ação.",
+                f"⏳ Espere **{remaining:.0f}s** para enviar outra ação.",
                 delete_after=remaining
             )
             return
@@ -831,7 +838,7 @@ async def on_message(message: discord.Message) -> None:
         )
         await message.channel.send(
             f"📋 {message.author.mention} Ação em **{total} parte(s)** detectada. "
-            f"Você tem **{MULTIPART_WAIT}s** para enviar todas as partes neste canal."
+            f"Você tem **{MULTIPART_WAIT}s** para enviar todas as partes aqui."
         )
     else:
         p = _pending[key]
