@@ -62,9 +62,26 @@ def _discover_models() -> list[str]:
 ACTIVE_MODELS: list[str] = []   # filled on_ready
 
 
+_SKIP_ERRORS = (
+    "RESOURCE_EXHAUSTED", "429",
+    "UNAVAILABLE", "503",
+    "NOT_FOUND", "404",
+    "overloaded", "high demand",
+    "quota", "rate limit",
+)
+
+
+def _should_skip(msg: str) -> bool:
+    low = msg.lower()
+    return any(k.lower() in low for k in _SKIP_ERRORS)
+
+
 def _generate(prompt: str) -> str:
-    """Sync call — tries each active model, waits 15 s on quota, skips on 404."""
+    """Tries each active model in order; skips on quota/unavailable/404 errors."""
+    import time
     models = ACTIVE_MODELS or MODEL_PRIORITY
+    errors = []
+
     for model in models:
         for attempt in range(2):
             try:
@@ -76,25 +93,24 @@ def _generate(prompt: str) -> str:
                         max_output_tokens=8192,
                     ),
                 )
-                print(f"[gemini] ✅ {model} (tentativa {attempt+1})")
+                print(f"[gemini] ✅ {model} (t{attempt+1})")
                 return r.text.strip()
 
             except Exception as e:
                 msg = str(e)
-                print(f"[gemini] ⚠️  {model} t{attempt+1}: {msg[:120]}")
+                print(f"[gemini] ⚠️  {model} t{attempt+1}: {msg[:150]}")
 
-                if "RESOURCE_EXHAUSTED" in msg or "429" in msg:
+                if _should_skip(msg):
+                    errors.append(f"{model.split('/')[-1]}: {msg[:60]}")
                     if attempt == 0:
-                        import time; time.sleep(15)
-                    break   # next model
+                        time.sleep(3)   # brief pause before trying next
+                    break               # skip to next model
 
-                if "NOT_FOUND" in msg or "404" in msg or "not found" in msg.lower():
-                    break   # skip this model
+                # Unknown error — still try the next model instead of crashing
+                errors.append(f"{model.split('/')[-1]}: erro inesperado")
+                break
 
-                # other errors: raise immediately
-                raise
-
-    raise RuntimeError("Todos os modelos falharam ou estão com cota esgotada.")
+    raise RuntimeError("Todos os modelos indisponíveis: " + " | ".join(errors))
 
 
 # ── Prompt ────────────────────────────────────────────────────────────────────
