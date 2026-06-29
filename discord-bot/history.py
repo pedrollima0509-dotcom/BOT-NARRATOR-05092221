@@ -3,59 +3,43 @@ import os
 from datetime import datetime, timezone
 from typing import Optional
 
-HISTORY_FILE = os.path.join(os.path.dirname(__file__), "narrations.json")
-MAX_ENTRIES = 500
+_FILE = os.path.join(os.path.dirname(__file__), "narrations.json")
+_MAX = 500
 
 
 def _load() -> list[dict]:
-    if not os.path.exists(HISTORY_FILE):
+    if not os.path.exists(_FILE):
         return []
     try:
-        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+        with open(_FILE, encoding="utf-8") as f:
             return json.load(f)
-    except (json.JSONDecodeError, OSError):
+    except Exception:
         return []
 
 
-def _save(entries: list[dict]) -> None:
-    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(entries, f, ensure_ascii=False, indent=2)
+def _save(data: list[dict]) -> None:
+    with open(_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def save_narration(
-    player_name: str,
-    player_id: int,
-    channel_name: str,
-    channel_id: int,
-    action: str,
-    narration: str,
-) -> None:
-    entries = _load()
-    entries.append(
-        {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "player_name": player_name,
-            "player_id": player_id,
-            "channel_name": channel_name,
-            "channel_id": channel_id,
-            "action": action[:500],
-            "narration": narration[:3000],
-        }
-    )
-    if len(entries) > MAX_ENTRIES:
-        entries = entries[-MAX_ENTRIES:]
-    _save(entries)
+def save(player_name: str, player_id: int, channel_name: str, channel_id: int,
+         action: str, narration: str) -> None:
+    data = _load()
+    data.append({
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "player_name": player_name,
+        "player_id": player_id,
+        "channel_name": channel_name,
+        "channel_id": channel_id,
+        "action": action[:600],
+        "narration": narration[:3500],
+    })
+    _save(data[-_MAX:])
 
 
-def get_history(
-    player_name: Optional[str] = None,
-    limit: int = 5,
-) -> list[dict]:
-    entries = _load()
+def get(player_name: Optional[str] = None, limit: int = 5) -> list[dict]:
+    data = _load()
     if player_name:
         term = player_name.lower()
-        entries = [
-            e for e in entries
-            if term in e.get("player_name", "").lower()
-        ]
-    return list(reversed(entries))[:limit]
+        data = [e for e in data if term in e.get("player_name", "").lower()]
+    return list(reversed(data))[:limit]
